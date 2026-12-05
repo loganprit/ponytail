@@ -80,9 +80,31 @@ for (const phrase of INVARIANTS) {
   }
 }
 
+// Paraphrased fallbacks, used when SKILL.md can't be read. They can't be compared
+// byte for byte, so pin only the safety carve-outs. A new rule may belong here too.
+const FALLBACKS = [
+  ['hooks/ponytail-instructions.js', /function getFallbackInstructions[\s\S]*?\n}\n/],
+  ['__init__.py', /def _fallback_instructions[\s\S]*?\n\n\n/],
+];
+const FALLBACK_INVARIANTS = [/trust.boundar/i, /data.loss/i, /security/i, /accessibility/i, /runnable check/i];
+for (const [relPath, fnPattern] of FALLBACKS) {
+  const fn = (read(relPath).match(fnPattern) || [''])[0];
+  if (!fn) {
+    console.error(`${relPath}: fallback instructions function not found`);
+    failed = true;
+  }
+  for (const re of FALLBACK_INVARIANTS) {
+    if (fn && !re.test(fn)) {
+      console.error(`${relPath} fallback is missing safety carve-out ${re}`);
+      failed = true;
+    }
+  }
+}
+
 if (failed) {
   console.error('Update the copied rule text, AGENTS.md, or SKILL.md so the shared rules match.');
   process.exit(1);
 }
 
 console.log(`Rule copies match AGENTS.md; ${INVARIANTS.length} rule invariants present in SKILL.md and AGENTS.md.`);
+console.log(`Not byte-checked: the paraphrased fallbacks in ${FALLBACKS.map(([p]) => p).join(' and ')}. A rule change may belong there too.`);
