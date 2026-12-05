@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 
@@ -12,11 +13,14 @@ function stripFrontmatter(text) {
   return text.replace(/^---\n[\s\S]*?\n---\n*/, '').trim();
 }
 
-// AGENTS.md = shipped ruleset body + a repo-only tail (the "(Yes, this file also
-// applies..." paragraph and any `## ` section after the body). Host copies carry
-// only the body.
+// AGENTS.md = shipped ruleset body + a repo-only tail that starts at the
+// "(Yes, this file also applies..." paragraph. Host copies carry only the body.
+// Anything before that marker, `## ` sections included, is body and must match.
+const TAIL_MARKER = '\n\n(Yes, this file also applies';
 function canonicalBody(agentsText) {
-  return agentsText.split(/\n\n(?:\(Yes, this file also applies|## )/)[0].trim();
+  const end = agentsText.indexOf(TAIL_MARKER);
+  if (end === -1) throw new Error(`AGENTS.md is missing the repo-only tail marker "${TAIL_MARKER.trim()}"`);
+  return agentsText.slice(0, end).trim();
 }
 
 if (require.main !== module) {
@@ -24,8 +28,13 @@ if (require.main !== module) {
   return;
 }
 
-const agents = read('AGENTS.md');
-const canonical = canonicalBody(agents);
+let canonical;
+try {
+  canonical = canonicalBody(read('AGENTS.md'));
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
 
 // Compact copies: same body as AGENTS.md, host-specific frontmatter stripped.
 const copies = [
@@ -70,7 +79,7 @@ const INVARIANTS = [
 ];
 
 const skill = read('skills/ponytail/SKILL.md');
-const sources = [['skills/ponytail/SKILL.md', skill], ['AGENTS.md', agents]];
+const sources = [['skills/ponytail/SKILL.md', skill], ['AGENTS.md body', canonical]];
 for (const phrase of INVARIANTS) {
   for (const [label, text] of sources) {
     if (!text.includes(phrase)) {
@@ -82,19 +91,29 @@ for (const phrase of INVARIANTS) {
 
 // Paraphrased fallbacks, used when SKILL.md can't be read. They can't be compared
 // byte for byte, so pin only the safety carve-outs. A new rule may belong here too.
+// Both are called rather than parsed, so file layout can't hide or leak text.
+const PY_FALLBACK = "import importlib.util as u, sys; s = u.spec_from_file_location('ponytail_hermes', sys.argv[1]); " +
+  "m = u.module_from_spec(s); s.loader.exec_module(m); print(m._fallback_instructions('full'))";
 const FALLBACKS = [
-  ['hooks/ponytail-instructions.js', /function getFallbackInstructions[\s\S]*?\n}\n/],
-  ['__init__.py', /def _fallback_instructions[\s\S]*?\n\n\n/],
+  ['hooks/ponytail-instructions.js', () => require('../hooks/ponytail-instructions').getFallbackInstructions('full')],
+  ['__init__.py', () => {
+    const r = spawnSync('python3', ['-I', '-c', PY_FALLBACK, path.join(root, '__init__.py')], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim());
+    return r.stdout;
+  }],
 ];
 const FALLBACK_INVARIANTS = [/trust.boundar/i, /data.loss/i, /security/i, /accessibility/i, /runnable check/i];
-for (const [relPath, fnPattern] of FALLBACKS) {
-  const fn = (read(relPath).match(fnPattern) || [''])[0];
-  if (!fn) {
-    console.error(`${relPath}: fallback instructions function not found`);
+for (const [relPath, getText] of FALLBACKS) {
+  let text;
+  try {
+    text = getText();
+  } catch (e) {
+    console.error(`${relPath}: could not build fallback instructions: ${e.message}`);
     failed = true;
+    continue;
   }
   for (const re of FALLBACK_INVARIANTS) {
-    if (fn && !re.test(fn)) {
+    if (!re.test(text)) {
       console.error(`${relPath} fallback is missing safety carve-out ${re}`);
       failed = true;
     }
@@ -106,5 +125,5 @@ if (failed) {
   process.exit(1);
 }
 
-console.log(`Rule copies match AGENTS.md; ${INVARIANTS.length} rule invariants present in SKILL.md and AGENTS.md.`);
-console.log(`Not byte-checked: the paraphrased fallbacks in ${FALLBACKS.map(([p]) => p).join(' and ')}. A rule change may belong there too.`);
+console.log(`Rule copies match AGENTS.md; ${INVARIANTS.length} rule invariants present in SKILL.md and the AGENTS.md body.`);
+console.log(`Fallbacks in ${FALLBACKS.map(([p]) => p).join(' and ')} keep the safety carve-outs; the rest is paraphrased and unchecked, so a rule change may belong there too.`);
