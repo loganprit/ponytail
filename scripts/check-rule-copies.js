@@ -12,8 +12,20 @@ function stripFrontmatter(text) {
   return text.replace(/^---\n[\s\S]*?\n---\n*/, '').trim();
 }
 
+// AGENTS.md = shipped ruleset body + a repo-only tail (the "(Yes, this file also
+// applies..." paragraph and any `## ` section after the body). Host copies carry
+// only the body.
+function canonicalBody(agentsText) {
+  return agentsText.split(/\n\n(?:\(Yes, this file also applies|## )/)[0].trim();
+}
+
+if (require.main !== module) {
+  module.exports = { canonicalBody, read };
+  return;
+}
+
 const agents = read('AGENTS.md');
-const canonical = agents.replace(/\n\n\(Yes, this file also applies[\s\S]*?\)$/, '').trim();
+const canonical = canonicalBody(agents);
 
 // Compact copies: same body as AGENTS.md, host-specific frontmatter stripped.
 const copies = [
