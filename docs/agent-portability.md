@@ -35,8 +35,8 @@ to load in a given agent.
 ## Adapter Rule
 
 Keep adapters thin. When a host supports skills or hooks, point it at the
-existing `skills/` and `hooks/` files. When a host only supports project
-instructions, keep its copied rule text aligned with `AGENTS.md`.
+existing `skills/` and `hooks/` files. Instruction-only hosts get a copy of the
+`AGENTS.md` body; `node scripts/check-rule-copies.js` fails when one drifts.
 
 ## Portable Behavior
 
