@@ -7,12 +7,14 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const skills = fs.readdirSync(path.join(root, 'skills'))
   .filter(n => fs.existsSync(path.join(root, 'skills', n, 'SKILL.md'))).sort();
-const doc = fs.readFileSync(path.join(root, 'docs', 'agent-portability.md'), 'utf8');
-const help = fs.readFileSync(path.join(root, 'skills', 'ponytail-help', 'SKILL.md'), 'utf8');
+const readDoc = rel => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+const doc = readDoc('docs/agent-portability.md');
+const help = readDoc('skills/ponytail-help/SKILL.md');
 
 // Body of one `## ` section, up to the next one.
 function section(text, heading) {
@@ -69,26 +71,56 @@ test('ponytail-help levels and default match the config resolver', () => {
 });
 
 test('ponytail-help env var and config examples resolve as documented', t => {
-  const { DEFAULT_MODE, getDefaultMode } = require('../hooks/ponytail-config');
+  const config = require('../hooks/ponytail-config');
   const configure = section(help, 'Configure Default Mode');
   const envMode = configure.match(/export PONYTAIL_DEFAULT_MODE=(\w+)/)[1];
-  const fileMode = configure.match(/\{ "defaultMode": "(\w+)" \}/)[1];
-  assert.ok(new Set([envMode, fileMode, DEFAULT_MODE]).size === 3, 'examples must differ to test precedence');
+  // The config example is used exactly as written: its fenced JSON goes to the path the card names.
+  const docPaths = configure.match(/\*\*Config file\*\* \(`([^`]+)`, Windows: `([^`]+)`\)/);
+  assert.ok(docPaths, 'config file paths not found');
+  const json = configure.match(/```json\n([\s\S]*?)```/)[1];
+  const fileMode = JSON.parse(json).defaultMode;
+  assert.ok(new Set([envMode, fileMode, config.DEFAULT_MODE]).size === 3, 'examples must differ to test precedence');
 
-  const saved = { env: process.env.PONYTAIL_DEFAULT_MODE, xdg: process.env.XDG_CONFIG_HOME };
+  const keys = ['PONYTAIL_DEFAULT_MODE', 'XDG_CONFIG_HOME', 'HOME', 'USERPROFILE', 'APPDATA'];
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-help-'));
   t.after(() => {
-    for (const [k, v] of [['PONYTAIL_DEFAULT_MODE', saved.env], ['XDG_CONFIG_HOME', saved.xdg]]) {
+    for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  process.env.XDG_CONFIG_HOME = dir;
-  delete process.env.PONYTAIL_DEFAULT_MODE;
-  assert.equal(getDefaultMode(), DEFAULT_MODE);
-  fs.mkdirSync(path.join(dir, 'ponytail'));
-  fs.writeFileSync(path.join(dir, 'ponytail', 'config.json'), JSON.stringify({ defaultMode: fileMode }));
-  assert.equal(getDefaultMode(), fileMode);
+  for (const k of keys) delete process.env[k];
+  process.env.HOME = process.env.USERPROFILE = process.env.APPDATA = dir;
+  const documented = path.normalize(process.platform === 'win32'
+    ? docPaths[2].replace('%APPDATA%', dir)
+    : docPaths[1].replace(/^~/, dir));
+  assert.equal(documented, config.getConfigPath(), 'documented config path is not where the resolver reads');
+
+  assert.equal(config.getDefaultMode(), config.DEFAULT_MODE);
+  fs.mkdirSync(path.dirname(documented), { recursive: true });
+  fs.writeFileSync(documented, json);
+  assert.equal(config.getDefaultMode(), fileMode);
   process.env.PONYTAIL_DEFAULT_MODE = envMode;
-  assert.equal(getDefaultMode(), envMode, 'env var must beat the config file');
+  assert.equal(config.getDefaultMode(), envMode, 'env var must beat the config file');
+});
+
+// A Windows checkout with core.autocrlf gives the docs CRLF endings; the facts must still parse.
+test('doc facts hold on a CRLF checkout', { skip: !!process.env.PONYTAIL_DOC_FACTS_CHILD }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-crlf-'));
+  try {
+    fs.cpSync(root, dir, { recursive: true, filter: src => !/[\\/](\.git|node_modules)$/.test(src) });
+    for (const rel of ['docs/agent-portability.md', 'skills/ponytail-help/SKILL.md']) {
+      const p = path.join(dir, rel);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/\r?\n/g, '\r\n'));
+    }
+    // Without NODE_TEST_CONTEXT the child reports its own failures in its exit status.
+    const env = { ...process.env, PONYTAIL_DOC_FACTS_CHILD: '1' };
+    delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, ['--test', path.join(dir, 'tests', 'doc-facts.test.js')], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /(#|ℹ) pass [1-9]/, 'child ran no tests');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
